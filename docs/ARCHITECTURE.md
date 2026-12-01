@@ -147,6 +147,7 @@ Write-EdgeSyncLog -Message <string> [-Level Info|Warning|Error|Verbose]
   "ArchiveRetention": 10,
   "RemoveDeletedProfiles": false, // also delete profiles locally that were removed on another machine         // versions kept per profile/category in the store archive
   "CloseBackgroundEdge": true,    // allow stopping windowless (Startup Boost) Edge to restore
+  "SyncBrowserSettings": true,    // also sync the browser-wide profile preferences (see "Browser settings")
   "IntervalMinutes": 30
 }
 ```
@@ -251,6 +252,38 @@ if it is garbage-collected the next Sync re-applies it) and writes the pending l
 `Sync-EdgeProfiles` returns one result object per (Channel, Profile, Category):
 `[pscustomobject]@{ Channel; Profile; Category; Action ('InSync','Push','Pull','Skipped','Conflict-Push','Conflict-Pull','Error'); Reason }`
 and supports `-WhatIf`.
+
+## Browser settings (`Private/BrowserSettings.ps1`)
+
+Browser-wide profile preferences that Edge keeps in `Local State` (not in a profile folder):
+`profiles.edge.ext_link_open_behavior`, `profiles.edge.ext_link_open_profile_path` (default profile for
+external links), `profiles.edge.prioritize_m365_links_for_profile_selection` and
+`profiles.edge.guided_switch_pref` (custom site switches). Nothing else from `Local State` is copied.
+
+```powershell
+Get-EdgeBrowserSettings [-Channel] [-UserDataRoot]
+#  -> [ordered]@{ Settings = { '<dotted path>' = <value> }; Profiles = { <Key> = <source Directory> } } or $null.
+#  Every string that is a path below User Data\<profile dir> becomes "{{profile:<Key>}}" (+ rest of the path).
+Get-EdgeBrowserSettingsFingerprint -BrowserSettings   # SHA256 of the canonical (sorted) JSON of Settings only
+Set-EdgeBrowserSettings -BrowserSettings [-Channel] [-UserDataRoot]   # Edge must be closed (caller's job)
+#  Resolves tokens by Key (fallback: source Directory 'Default' -> local 'Default'). Unresolvable value -> skipped;
+#  list entries (site switches) are dropped one by one; ext_link_open_behavior is skipped together with its path.
+#  Backs up Local State to "Local State.edgeprofilesync.bak" and rewrites it only when a value changes.
+#  -> { Applied; Unchanged; Skipped ("<path>: <reason>"); Changed }
+Invoke-EdgeSyncBrowserSettings -Context -SyncRoot [-UserDataRoot]   # one sync item per channel
+```
+
+- Backup: `<Channel>/BrowserSettings/browser-settings.json`, manifest field `BrowserSettings` (entry path or
+  $null). Not with `-Full` (Local State is in the copy) or `-SkipBrowserSettings`.
+- Restore: applied after the profiles (so profiles created by the restore resolve), only with Edge closed;
+  `-SkipBrowserSettings`, and a `-Category` list must contain `BrowserSettings` (or `All`). `-Category
+  BrowserSettings` alone restores no profile data and creates no profiles.
+- Sync: store file `<SyncRoot>\browser\<Channel>\browser-settings.json` = `{ Settings, Profiles, UpdatedUtc,
+  Machine }`, state key `<Channel>|*|BrowserSettings`, result `Profile '*'`, `Category 'BrowserSettings'`.
+  Same 3-way decision with `-PreferRemoteWithoutBase` (a machine without history takes the store copy).
+  Pull needs `Confirm-EdgeSyncChannelClosed`. Runs after the profiles of the channel. Controlled by
+  `SyncBrowserSettings` (config, default true) / `-SyncBrowserSettings`; an explicit `-Category` list must
+  contain `BrowserSettings`.
 
 ## Profile overview and bulk cleanup
 

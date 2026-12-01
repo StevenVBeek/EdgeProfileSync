@@ -20,6 +20,7 @@ function Get-EdgeSyncDefaultConfig {
         CloseBackgroundEdge      = $true
         RemoveDeletedProfiles    = $false
         IncludeProtectedProfiles = $false
+        SyncBrowserSettings      = $true
         IntervalMinutes          = 30
     }
 }

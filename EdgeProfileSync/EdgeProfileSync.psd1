@@ -1,6 +1,6 @@
 @{
     RootModule           = 'EdgeProfileSync.psm1'
-    ModuleVersion        = '2.2.0'
+    ModuleVersion        = '2.3.0'
     CompatiblePSEditions = @('Core')
     GUID                 = '1bd59bae-471a-4f90-b06e-12045f6c6c53'
     Author               = 'Steven van Beek (based on EdgeProfiles by Michael Mardahl)'
@@ -31,7 +31,11 @@
             LicenseUri   = 'https://github.com/StevenVBeek/EdgeProfileSync/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/StevenVBeek/EdgeProfileSync'
             ReleaseNotes = @'
-2.2.0 - protected profiles: Default and signed-in (work) profiles are left alone by restore, sync and cleanup
+2.3.0 - browser-wide profile preferences (default profile for external links, custom site switches) are
+backed up, restored and synced, mapped to the right profile on other machines (-SkipBrowserSettings,
+-Category BrowserSettings, config SyncBrowserSettings).
+
+2.2.0 -protected profiles: Default and signed-in (work) profiles are left alone by restore, sync and cleanup
 unless -IncludeProtectedProfiles; Restore-EdgeProfiles -ExistingDataAction Replace starts fresh while keeping
 them; warning when the old EDGEProfiles module is installed; OneDrive cloud-only files counted correctly.
 
