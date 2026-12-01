@@ -65,6 +65,15 @@ function Sync-EdgeProfiles {
         store profiles that were pushed from a protected profile on another machine. Default: config
         (normally off: protected profiles are never touched).
 
+    .PARAMETER SyncBrowserSettings
+        Also sync the browser-wide profile preferences that Edge keeps in Local State: the default profile
+        for external links, "open external links in another profile when recommended by external
+        applications" and the custom site switches (store: <SyncRoot>\browser\<Channel>). Profiles are
+        matched by key. Pulling them writes Local State, so it waits until Edge is closed (windowless Edge
+        is stopped when CloseBackgroundEdge is on). On a machine without sync history the store copy wins.
+        Default: config (normally $true). With an explicit -Category list they are only synced when the
+        list contains 'BrowserSettings'. Reported as Profile '*', Category 'BrowserSettings'.
+
     .PARAMETER ArchiveRetention
         Number of archived versions kept per profile/category in the store (default: config, 10).
 
@@ -129,6 +138,8 @@ function Sync-EdgeProfiles {
 
         [switch]$IncludeProtectedProfiles,
 
+        [bool]$SyncBrowserSettings,
+
         [ValidateRange(1, 1000)]
         [int]$ArchiveRetention,
 
@@ -187,6 +198,12 @@ function Sync-EdgeProfiles {
         foreach ($ch in $Channel) {
             if ($ch -notin 'Stable', 'Beta', 'Dev', 'Canary') { throw "Unknown Edge channel '$ch' in configuration." }
         }
+
+        if (-not $PSBoundParameters.ContainsKey('SyncBrowserSettings')) {
+            $SyncBrowserSettings = (ConvertTo-EdgeSyncBool (Get-EdgeSyncValue $config 'SyncBrowserSettings') -Default $true) -and
+                (-not $PSBoundParameters.ContainsKey('Category') -or $Category -contains 'BrowserSettings')
+        }
+        $Category = @($Category | Where-Object { $_ -ne 'BrowserSettings' })
 
         $knownCategories = @(Get-EdgeDataCategoryName)
         $unknown = @($Category | Where-Object { $_ -notin $knownCategories })
@@ -336,7 +353,8 @@ function Sync-EdgeProfiles {
             Write-EdgeStatus ('  Machine    : {0}' -f $machineId) -Level Header
             Write-EdgeStatus ('  Mode       : {0}' -f $Mode) -Level Header
             Write-EdgeStatus ('  Channels   : {0}' -f ($Channel -join ', ')) -Level Header
-            Write-EdgeStatus ('  Categories : {0}' -f $(if ($categories.Count) { ($categories | ForEach-Object { $_.Name }) -join ', ' } else { '(none)' })) -Level Header
+            $headerCategories = @(@($categories | ForEach-Object { $_.Name }) + @(if ($SyncBrowserSettings) { 'BrowserSettings' }))
+            Write-EdgeStatus ('  Categories : {0}' -f $(if ($headerCategories.Count) { $headerCategories -join ', ' } else { '(none)' })) -Level Header
             foreach ($plan in $plans) {
                 $edgeText = 'unknown'
                 $loadedNames = @()
@@ -622,6 +640,25 @@ function Sync-EdgeProfiles {
                         }
                         catch { Write-Verbose "Progress output failed: $($_.Exception.Message)" }
                         Update-EdgeProgress -Progress $progress -Done ($stepsBefore + $catCount) -Status $profileLabel
+                    }
+                }
+
+                # ---- browser-wide profile preferences (Local State), after the profiles so new ones resolve
+                if ($SyncBrowserSettings) {
+                    Update-EdgeProgress -Progress $progress -Status "Edge ${ch}: browser settings" -Force
+                    try {
+                        $r = Invoke-EdgeSyncBrowserSettings -Context $ctx -SyncRoot $SyncRoot -UserDataRoot $UserDataRoot
+                    }
+                    catch {
+                        $r = [pscustomobject]@{ Channel = $ch; Profile = '*'; Category = 'BrowserSettings'; Action = 'Error'; Reason = $_.Exception.Message }
+                    }
+                    & $addResult $r
+                    if ($r.Action -eq 'Skipped' -and -not (& $isRoutineSkip $r.Reason)) {
+                        Write-EdgeStatus ('  Browser settings{0}: skipped - {1}' -f $(if ($multiChannel) { " ($ch)" } else { '' }), $r.Reason) -Level Warning
+                    }
+                    if (-not $isWhatIf) {
+                        try { Write-EdgeSyncState -Path $statePath -State $state }
+                        catch { $errors.Add("Writing local state failed: $($_.Exception.Message)"); Write-EdgeSyncEvent "Writing local state '$statePath' failed: $($_.Exception.Message)" -Level Error }
                     }
                 }
             }

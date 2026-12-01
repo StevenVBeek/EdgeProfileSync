@@ -47,6 +47,11 @@ function Set-EdgeProfileSyncConfig {
         Also sync protected profiles: the 'Default' profile and every profile signed in with an account.
         Default: $false - Sync-EdgeProfiles then never pushes, pulls into, creates or removes them.
 
+    .PARAMETER SyncBrowserSettings
+        Also sync the browser-wide profile preferences that Edge keeps in Local State (default profile for
+        external links, "open external links in another profile when recommended", custom site switches).
+        Default: $true.
+
     .PARAMETER IntervalMinutes
         Repetition interval of the scheduled sync task. Re-run Register-EdgeProfileSyncTask -Force
         to apply a new interval to an existing task.
@@ -92,6 +97,8 @@ function Set-EdgeProfileSyncConfig {
         [bool]$RemoveDeletedProfiles,
 
         [bool]$IncludeProtectedProfiles,
+
+        [bool]$SyncBrowserSettings,
 
         [ValidateRange(5, 1440)]
         [int]$IntervalMinutes,
@@ -164,6 +171,7 @@ function Set-EdgeProfileSyncConfig {
     if ($PSBoundParameters.ContainsKey('CloseBackgroundEdge')) { $newConfig['CloseBackgroundEdge'] = $CloseBackgroundEdge }
     if ($PSBoundParameters.ContainsKey('RemoveDeletedProfiles')) { $newConfig['RemoveDeletedProfiles'] = $RemoveDeletedProfiles }
     if ($PSBoundParameters.ContainsKey('IncludeProtectedProfiles')) { $newConfig['IncludeProtectedProfiles'] = $IncludeProtectedProfiles }
+    if ($PSBoundParameters.ContainsKey('SyncBrowserSettings')) { $newConfig['SyncBrowserSettings'] = $SyncBrowserSettings }
     if ($PSBoundParameters.ContainsKey('IntervalMinutes')) { $newConfig['IntervalMinutes'] = $IntervalMinutes }
 
     if ($PSCmdlet.ShouldProcess($path, 'Write EdgeProfileSync configuration')) {

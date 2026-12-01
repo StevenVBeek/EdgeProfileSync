@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] - 2026-12-01
+
+### Added
+
+- Browser-wide profile preferences are backed up, restored and synced (`BrowserSettings`): the default
+  profile for external links, "open external links in another profile when recommended by external
+  applications" and the custom site switches. Edge keeps them in `Local State`; the module stores the
+  profile by name, so they point at the right profile on another machine. Settings for profiles that do
+  not exist on the target are skipped. Writing them needs Edge closed.
+- `Backup-EdgeProfiles -SkipBrowserSettings`, `Restore-EdgeProfiles -SkipBrowserSettings` and
+  `-Category BrowserSettings`, `Sync-EdgeProfiles -SyncBrowserSettings` and the config setting
+  `SyncBrowserSettings` (default `$true`).
+- README: how to leave the Default or protected profiles out of a backup.
+
 ## [2.2.0] - 2026-11-19
 
 ### Added

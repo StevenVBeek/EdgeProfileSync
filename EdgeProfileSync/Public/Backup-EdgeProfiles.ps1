@@ -12,6 +12,7 @@ function Backup-EdgeProfiles {
         Archive layout:
             backup-manifest.json                     module version, machine id, channel, profiles
             <Channel>\<ProfileKey>\<Category>\...    the profile files per category
+            <Channel>\BrowserSettings\browser-settings.json   browser-wide profile preferences (Local State)
             registry\PreferenceMACs.reg              HKCU ...\Edge\PreferenceMACs export
         With -Full the archive contains <Channel>\UserData\... instead (the whole User Data folder
         minus caches, crash dumps, ML models and other rebuildable data).
@@ -39,6 +40,12 @@ function Backup-EdgeProfiles {
         Back up the whole User Data folder (all profiles, Local State, passwords, cookies, ...) minus
         caches and other rebuildable data, like EDGEProfiles 1.x did. Only useful on the same machine
         and user account. Ignores -Category.
+
+    .PARAMETER SkipBrowserSettings
+        Do not back up the browser-wide profile preferences that Edge keeps in Local State: the default
+        profile for external links, "open external links in another profile when recommended by external
+        applications" and the custom site switches. They are included by default. Profiles are stored by
+        key, so the settings can be restored on another machine.
 
     .PARAMETER Format
         Zip (default): one zip archive per channel, Edge<Channel>-<yyyyMMdd-HHmmss>.zip.
@@ -94,6 +101,8 @@ function Backup-EdgeProfiles {
         [string[]]$Category,
 
         [switch]$Full,
+
+        [switch]$SkipBrowserSettings,
 
         [ValidateSet('Zip', 'Folder')]
         [string]$Format = 'Zip',
@@ -331,6 +340,27 @@ function Backup-EdgeProfiles {
                 Write-EdgeTableRow -Table $table -Values $totalRow -Level Info
             }
 
+            # ---------------------------------------------------------------- browser settings (Local State)
+            $browserEntry = $null
+            if (-not $Full -and -not $SkipBrowserSettings) {
+                try {
+                    $browserSettings = Get-EdgeBrowserSettings -Channel $ch -UserDataRoot $UserDataRoot
+                    if ($browserSettings) {
+                        $browserFile = Join-Path $stageRoot "$ch\BrowserSettings\$script:EdgeBrowserSettingsFileName"
+                        Write-EdgeJsonFile -Path $browserFile -InputObject $browserSettings
+                        $browserEntry = "$ch/BrowserSettings/$script:EdgeBrowserSettingsFileName"
+                        if ($Format -eq 'Zip') {
+                            $zipItems.Add([pscustomobject]@{ Source = $browserFile; Entry = $browserEntry; Bytes = (Get-Item -LiteralPath $browserFile).Length })
+                        }
+                        Write-EdgeNote ('Browser settings: {0}' -f (Get-EdgeBrowserSettingsSummary -BrowserSettings $browserSettings))
+                    }
+                }
+                catch {
+                    $browserEntry = $null
+                    Write-EdgeSyncLog -Message "Backup Edge $ch browser settings failed: $($_.Exception.Message)" -Level Warning
+                }
+            }
+
             # ---------------------------------------------------------------- registry + manifest
             $registryEntry = $null
             if (-not $UserDataRoot -and $info.RegistryKey) {
@@ -353,6 +383,7 @@ function Backup-EdgeProfiles {
                 EdgeWasRunning = $edgeRunning
                 Categories     = @($categories | ForEach-Object { $_.Name })
                 Registry       = $registryEntry
+                BrowserSettings = $browserEntry
                 Profiles       = @($manifestProfiles)
             }
             $manifestFile = Join-Path $stageRoot 'backup-manifest.json'

@@ -18,6 +18,8 @@ function Get-EdgeProfileSyncConfig {
         - RemoveDeletedProfiles : remove profiles locally that were deleted on another machine (default $false).
         - IncludeProtectedProfiles : also sync protected profiles - the 'Default' profile and every profile
                                 signed in with an account (default $false: they are never touched by sync).
+        - SyncBrowserSettings : also sync the browser-wide profile preferences from Local State (default
+                                profile for external links, custom site switches; default $true).
         - IntervalMinutes     : repetition interval of the scheduled task (default 30).
 
         Unknown keys in the file are ignored. A corrupt file produces a warning and the defaults.
@@ -64,7 +66,7 @@ function Get-EdgeProfileSyncConfig {
                     { $_ -in 'ArchiveRetention', 'IntervalMinutes' } {
                         if ($null -ne $value) { $config[$key] = [int]$value }
                     }
-                    { $_ -in 'CloseBackgroundEdge', 'RemoveDeletedProfiles', 'IncludeProtectedProfiles' } {
+                    { $_ -in 'CloseBackgroundEdge', 'RemoveDeletedProfiles', 'IncludeProtectedProfiles', 'SyncBrowserSettings' } {
                         # JSON booleans arrive as [bool]; tolerate hand-edited "true"/"false" strings too.
                         if ($value -is [bool]) { $config[$key] = $value }
                         elseif ($null -ne $value) { $config[$key] = [string]$value -in 'true', '1', 'yes' }

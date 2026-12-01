@@ -51,6 +51,7 @@ function Restore-EdgeProfiles {
 
     .PARAMETER Category
         Only restore these categories ('All' = everything in the backup). Default: everything in the backup.
+        'BrowserSettings' selects the browser-wide profile preferences (see -SkipBrowserSettings).
 
     .PARAMETER ExistingDataAction
         Merge (default), Replace, Rename or Remove. See the description.
@@ -64,6 +65,12 @@ function Restore-EdgeProfiles {
     .PARAMETER ImportRegistry
         Import the PreferenceMACs registry export from the backup. Only honoured when the backup was
         made on this machine.
+
+    .PARAMETER SkipBrowserSettings
+        Do not restore the browser-wide profile preferences from the backup (default profile for external
+        links, "open external links in another profile when recommended", custom site switches). They are
+        written to Local State after the profiles, which needs Edge closed; profiles are matched by key,
+        settings for profiles that do not exist here are skipped. -Category BrowserSettings restores only them.
 
     .PARAMETER REGSource
         1.x zips only: the .reg file created next to the zip by EDGEProfiles 1.x; it is imported.
@@ -112,6 +119,8 @@ function Restore-EdgeProfiles {
         [switch]$CloseEdge,
 
         [switch]$ImportRegistry,
+
+        [switch]$SkipBrowserSettings,
 
         [string]$REGSource,
 
@@ -232,8 +241,16 @@ function Restore-EdgeProfiles {
 
         # categories to restore
         $inBackup = @($manifest['Categories'])
+        $profileCategories = @($Category | Where-Object { $_ -ne 'BrowserSettings' })
         $wanted = if (-not $Category -or $Category -contains 'All') { @(Get-EdgeDataCategory | Where-Object Name -in $inBackup) }
-        else { @(Resolve-EdgeBackupCategory -Category $Category | Where-Object Name -in $inBackup) }
+        elseif (-not $profileCategories) { @() }
+        else { @(Resolve-EdgeBackupCategory -Category $profileCategories | Where-Object Name -in $inBackup) }
+        # Browser-wide profile preferences (Local State): restored unless -SkipBrowserSettings or a -Category
+        # list without 'BrowserSettings' / 'All'.
+        $browserFile = $manifest['BrowserSettings'] ? (Join-Path $staging ([string]$manifest['BrowserSettings'])) : $null
+        $wantBrowser = -not $SkipBrowserSettings -and -not $manifest['Full'] -and $browserFile -and (Test-Path -LiteralPath $browserFile -PathType Leaf) -and
+            (-not $Category -or $Category -contains 'All' -or $Category -contains 'BrowserSettings')
+        $restoreNames = @(@($wanted | ForEach-Object { $_.Name }) + @(if ($wantBrowser) { 'BrowserSettings' }))
 
         $backupProfiles = @(Select-EdgeProfileByFilter -InputObject @($manifest['Profiles']) -Filter $ProfileName)
         $protectedInBackup = @()
@@ -264,7 +281,7 @@ function Restore-EdgeProfiles {
                 'Created'    = '{0} on {1}{2}' -f ($created ? $created : 'unknown'), ($origin ? ($origin -join ' / ') : 'unknown machine'), ($sameMachine ? ' (this machine)' : ' (another machine)')
                 'Target'     = "$userData$($manifest['Full'] ? ' (full User Data backup)' : '')"
                 'Profiles'   = $manifest['Full'] ? $null : ('{0} of {1} in the backup' -f $backupProfiles.Count, @($manifest['Profiles']).Count)
-                'Categories' = $manifest['Full'] ? $null : ($wanted ? (($wanted | ForEach-Object { $_.Name }) -join ', ') : '(none)')
+                'Categories' = $manifest['Full'] ? $null : ($restoreNames ? ($restoreNames -join ', ') : '(none)')
                 'Action'     = "$actionText$($CloseEdge ? '; Edge is closed first' : '')"
                 'Protected'  = $IncludeProtectedProfiles ? 'INCLUDED (-IncludeProtectedProfiles): Default and signed-in profiles may be overwritten' :
                     ('kept as they are: {0}{1}' -f (($protectedLocal | ForEach-Object { "$($_.Name) ($($_.Directory))" }) -join ', '), ($protectedLocal ? '' : '(none on this machine)'))
@@ -283,7 +300,7 @@ function Restore-EdgeProfiles {
             & $assertWholeUserDataAllowed $ch ($manifest['Full'] ? 'Restoring a full User Data backup' : "-ExistingDataAction $ExistingDataAction")
         }
 
-        if (-not $backupProfiles -and -not $manifest['Full']) {
+        if (-not $backupProfiles -and -not $manifest['Full'] -and -not $wantBrowser) {
             Write-Warning "No profiles in the backup match$($ProfileName ? " '$($ProfileName -join "', '")'" : '')."
             return
         }
@@ -320,7 +337,7 @@ function Restore-EdgeProfiles {
                 & $addResult $ch '*' '*' 'Full' 'Restored' $null
             }
         }
-        else {
+        elseif (@($wanted).Count -or -not $wantBrowser) {
             if ($fresh -and $PSCmdlet.ShouldProcess($userData, 'Create User Data with the backup profiles')) {
                 Write-EdgeNote "Creating a fresh User Data folder with $($backupProfiles.Count) profile(s)..." -Level Info
                 Initialize-EdgeRestoreLocalState -UserDataPath $userData -Profile $backupProfiles -SameMachine $sameMachine
@@ -478,6 +495,32 @@ function Restore-EdgeProfiles {
             $progress = $null
             Write-EdgeTableRule -Table $table
             Write-EdgeTableRow -Table $table -Values @('', 'Total', '', $totRestored, ($totSkipped ? $totSkipped : ''), (Format-EdgeSize $restoredBytes), (Format-EdgeDuration $sw.Elapsed), '')
+        }
+
+        # ---- browser-wide profile preferences (after the profiles exist, so their keys resolve)
+        if ($wantBrowser) {
+            try {
+                $bs = Read-EdgeJsonFile -Path $browserFile
+                $bsText = Get-EdgeBrowserSettingsSummary -BrowserSettings $bs
+                if ($edgeRunning -and -not $WhatIfPreference) {
+                    Write-Warning "Browser settings ($bsText) not restored: Edge $ch is running and rewrites Local State when it exits. Close Edge (or use -CloseEdge) and restore with -Category BrowserSettings."
+                    & $addResult $ch '*' $null 'BrowserSettings' 'Skipped' 'Edge running: Local State needs Edge closed'
+                }
+                elseif (-not $PSCmdlet.ShouldProcess("Edge $ch Local State", "Restore browser settings ($bsText)")) {
+                    & $addResult $ch '*' $null 'BrowserSettings' 'WhatIf' $bsText
+                }
+                else {
+                    $bsResult = Set-EdgeBrowserSettings -BrowserSettings $bs -Channel $ch -UserDataRoot $userData -Confirm:$false
+                    foreach ($s in $bsResult.Skipped) { Write-EdgeNote "Browser setting skipped: $s" -Level Warning }
+                    $bsAction = ($bsResult.Applied.Count -or $bsResult.Unchanged.Count) ? 'Restored' : 'Skipped'
+                    & $addResult $ch '*' $null 'BrowserSettings' $bsAction ($bsResult.Skipped ? ($bsResult.Skipped -join '; ') : $bsText)
+                    Write-EdgeNote ('Browser settings: {0} ({1} changed, {2} already set, {3} skipped)' -f $bsText, $bsResult.Applied.Count, $bsResult.Unchanged.Count, $bsResult.Skipped.Count) -Level ($bsResult.Skipped.Count ? 'Warning' : 'Info')
+                }
+            }
+            catch {
+                Write-EdgeSyncLog -Message "Restore Edge $ch browser settings failed: $($_.Exception.Message)" -Level Warning
+                & $addResult $ch '*' $null 'BrowserSettings' 'Error' $_.Exception.Message
+            }
         }
 
         # ---- registry

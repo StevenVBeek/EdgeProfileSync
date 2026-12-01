@@ -221,6 +221,17 @@ profile, which has Edge's own sync and your organization's policies) are **prote
 (or `Set-EdgeProfileSyncConfig -IncludeProtectedProfiles $true` for the scheduled sync) when you really
 want them included.
 
+A backup only reads, so it never changes a profile, but it does include the protected profiles. To keep
+them out of the backup file as well:
+
+```powershell
+# Everything except the Default profile
+Backup-EdgeProfiles -Profile (Get-EdgeProfile | Where-Object Directory -ne 'Default').Key
+
+# Everything except the protected profiles (Default and signed in)
+Backup-EdgeProfiles -Profile (Get-EdgeProfile | Where-Object { -not $_.Protected }).Key
+```
+
 Other restores:
 
 ```powershell
@@ -351,6 +362,39 @@ Get-EdgeProfile -IncludeSize | Out-ConsoleGridView | Remove-EdgeProfile
 | `ExtensionData` | yes | Settings and local data of each extension | Applied once the extension is installed |
 | `Extensions` | no | Extension binaries | Large; same-machine restore only |
 | `Autofill` | no | Addresses and form data (`Web Data`) | Stored card numbers are machine-bound and will not decrypt |
+| `BrowserSettings` | yes | Browser-wide profile preferences from `Local State` | See below. Not a profile category: one per channel |
+
+### Browser-wide profile preferences (`BrowserSettings`)
+
+Some options on *Settings > Profiles > Profile preferences* apply to the whole browser and are stored in
+`Local State` instead of in a profile folder:
+
+- **Default profile for external links** (which profile opens links from Outlook, Teams and other apps)
+- **Open external links in another profile when recommended by external applications**
+- **Custom site switch** (sites that always open in a chosen profile)
+
+They are included in every backup and sync by default. Edge stores the profile as a folder path; the
+module stores the profile's name instead, so the setting points at the right profile on another PC
+even when it lives in another `Profile N` folder there. A profile that does not exist on the target is
+skipped (a site switch for it is left out, the other settings are still applied). A profile that was the
+`Default` profile at the source maps to the local `Default` profile when no profile with that name exists.
+Writing `Local State` needs Edge closed: a restore with Edge open skips them with a warning, and sync waits
+until Edge is closed (windowless background Edge is stopped when `CloseBackgroundEdge` is on). On a PC that
+has never synced them, the copy in the sync folder wins over the PC's own defaults.
+
+```powershell
+Restore-EdgeProfiles -Path .\EdgeStable-20261201-101500.zip -Category BrowserSettings -CloseEdge   # only these
+Backup-EdgeProfiles -SkipBrowserSettings                       # leave them out of a backup
+Restore-EdgeProfiles -Path .\EdgeStable-20261201-101500.zip -SkipBrowserSettings
+Set-EdgeProfileSyncConfig -SyncBrowserSettings $false          # leave them out of the sync
+```
+
+Not included: *Allow single sign-on for work or school sites using this profile* and the per-profile
+sign-in options live in the profile's `Preferences` and travel with `Settings`. The *Automatic profile
+switching* toggles (work or personal, shopping, intranet, IE mode) are usually set by policy
+(`HKCU`/`HKLM\Software\Policies\Microsoft\Edge`: `GuidedSwitchEnabled`, `SwitchIntranetSitesToWorkProfile`,
+`SwitchSitesOnIEModeSiteListToWorkProfile`, ...); policy always wins over a copied value, so they are left
+to whoever manages the policy.
 
 **Never** included, in any category: passwords (`Login Data`), cookies and network state, sign-in
 tokens, the `Local State` encryption key, caches, sessions, service workers, IndexedDB and Local Storage.
@@ -364,6 +408,7 @@ Every machine pushes its changes to and pulls changes from the store in the sync
 ```
 <SyncRoot>\
   store\<Channel>\<Profile>\<Category>\...    current version of every profile and category
+  browser\<Channel>\browser-settings.json     browser-wide profile preferences (BrowserSettings)
   archive\<Channel>\<Profile>\<Category>\...  previous versions (default: last 10)
   machines\<MachineId>.json                   last sync result per machine
   backups\<MachineId>\                        default target of Backup-EdgeProfiles
