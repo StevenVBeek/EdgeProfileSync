@@ -205,6 +205,34 @@ Describe 'Browser settings in backup and restore' {
         @((Get-TestEdgeState $target)['guided_switch_pref']).Count | Should -Be 2
     }
 
+    It 'leaves the local profiles alone with -Category BrowserSettings and Replace, Rename or Remove' {
+        foreach ($action in 'Replace', 'Rename', 'Remove') {
+            $target = Join-Path $TestDrive "bonly-$action\User Data"
+            New-TestUserData -Root $target -Profiles ([ordered]@{ 'Default' = 'Main'; 'Profile 1' = 'Work'; 'Profile 9' = 'Local only' })
+            $r = @(Restore-EdgeProfiles -Path $script:Zip -UserDataRoot $target -Category BrowserSettings -ExistingDataAction $action -Force -PassThru -WarningAction SilentlyContinue)
+            ($r | Where-Object Category -eq 'BrowserSettings').Action | Should -Be 'Restored' -Because $action
+            Test-Path -LiteralPath (Join-Path $target 'Profile 9\Bookmarks') | Should -BeTrue -Because $action
+            Test-Path -LiteralPath "$target-*" | Should -BeFalse -Because $action
+            Test-Path -LiteralPath (Join-Path $target 'EdgeProfileSync-replaced') | Should -BeFalse -Because $action
+            $names = @(InModuleScope EdgeProfileSync -Parameters @{ R = $target } { param($R) Get-EdgeLocalProfile -UserDataRoot $R } | ForEach-Object Name)
+            $names | Should -Contain 'Local only' -Because $action
+            (Get-TestEdgeState $target)['ext_link_open_profile_path'] | Should -Be (Join-Path $target 'Profile 1') -Because $action
+        }
+    }
+
+    It 'creates no profiles when none of the requested profile categories are in the backup' {
+        $zip = (Backup-EdgeProfiles -UserDataRoot $script:BSrc -Destination (Join-Path $TestDrive 'bk-settings') -Category Settings -PassThru -WarningAction SilentlyContinue).Path
+        $target = Join-Path $TestDrive 'bnocat\User Data'
+        New-TestUserData -Root $target -Profiles ([ordered]@{ 'Default' = 'Main'; 'Profile 1' = 'Work' })
+        $r = @(Restore-EdgeProfiles -Path $zip -UserDataRoot $target -Category Bookmarks, BrowserSettings -ExistingDataAction Replace -PassThru -WarningAction SilentlyContinue)
+        ($r | Where-Object Category -eq 'BrowserSettings').Action | Should -Be 'Restored'
+        @(InModuleScope EdgeProfileSync -Parameters @{ R = $target } { param($R) Get-EdgeLocalProfile -UserDataRoot $R }).Count | Should -Be 2   # 'Shopping' not created, nothing moved
+        Test-Path -LiteralPath (Join-Path $target 'EdgeProfileSync-replaced') | Should -BeFalse
+        # Nothing at all requested that is in the backup: a warning, no changes.
+        $r = @(Restore-EdgeProfiles -Path $zip -UserDataRoot $target -Category Autofill -PassThru -WarningAction SilentlyContinue)
+        $r.Count | Should -Be 0
+    }
+
     It 'is skipped while Edge runs, and with -SkipBrowserSettings or a -Category list without it' {
         $target = Join-Path $TestDrive 'btarget3\User Data'
         New-TestUserData -Root $target -Profiles ([ordered]@{ 'Default' = 'Main'; 'Profile 1' = 'Work' })
@@ -280,6 +308,40 @@ Describe 'Browser settings in Sync-EdgeProfiles' {
         (Get-BrowserResult (Invoke-TestSync 'PC-A')).Action | Should -Be 'Pull'
         (Get-TestEdgeState $script:UserData['PC-A'])['prioritize_m365_links_for_profile_selection'] | Should -BeFalse
         (Get-TestEdgeState $script:UserData['PC-A'])['ext_link_open_profile_path'] | Should -Be (Join-Path $script:UserData['PC-A'] 'Profile 1')
+    }
+
+    It 'syncs only the browser settings with -Category BrowserSettings' {
+        $r = @(Invoke-TestSync 'PC-A' @{ Category = 'BrowserSettings' })
+        @($r | Where-Object Category -ne 'BrowserSettings').Count | Should -Be 0
+        (Get-BrowserResult $r).Action | Should -Be 'InSync'
+        Test-Path -LiteralPath (Join-Path $script:SyncRoot 'store\Stable\Work\Bookmarks') | Should -BeTrue   # from the earlier full runs
+    }
+
+    It 'applies settings skipped for a missing profile once that profile exists' {
+        $pcc = Join-Path $TestDrive 'PC-C\User Data'
+        $script:UserData['PC-C'] = $pcc
+        $script:Homes['PC-C'] = Join-Path $TestDrive 'PC-C\home'
+        New-TestUserData -Root $pcc -Profiles ([ordered]@{ 'Default' = 'Main'; 'Profile 2' = 'Shopping' })
+        $first = Get-BrowserResult (Invoke-TestSync 'PC-C' @{ Category = 'BrowserSettings' })
+        $first.Action | Should -BeIn 'Pull', 'Conflict-Pull'
+        $first.Reason | Should -Match "profile 'Work' does not exist"
+        (Get-TestEdgeState $pcc).Keys | Should -Not -Contain 'ext_link_open_profile_path'
+        (Get-BrowserResult (Invoke-TestSync 'PC-C' @{ Category = 'BrowserSettings' })).Action | Should -Be 'InSync'
+
+        # The 'Work' profile appears (created by hand or by a later restore/sync).
+        $ls = Join-Path $pcc 'Local State'
+        $state = Get-Content -LiteralPath $ls -Raw | ConvertFrom-Json -AsHashtable
+        $state['profile']['info_cache']['Profile 3'] = @{ name = 'Work' }
+        $state['profile']['profiles_order'] += 'Profile 3'
+        [IO.File]::WriteAllText($ls, (ConvertTo-Json -InputObject $state -Depth 20))
+        $null = New-Item -ItemType Directory -Path (Join-Path $pcc 'Profile 3') -Force
+
+        $retry = Get-BrowserResult (Invoke-TestSync 'PC-C' @{ Category = 'BrowserSettings' })
+        $retry.Action | Should -Be 'Pull'
+        $edge = Get-TestEdgeState $pcc
+        $edge['ext_link_open_profile_path'] | Should -Be (Join-Path $pcc 'Profile 3')
+        @($edge['guided_switch_pref']).Count | Should -Be 2
+        (Get-BrowserResult (Invoke-TestSync 'PC-C' @{ Category = 'BrowserSettings' })).Action | Should -Be 'InSync'
     }
 
     It 'is not synced with -SyncBrowserSettings $false or a -Category list without it' {

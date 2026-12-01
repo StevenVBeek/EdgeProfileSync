@@ -211,7 +211,9 @@ function Sync-EdgeProfiles {
             Write-EdgeSyncEvent "Unknown category '$u' ignored." -Level Warning
             Write-EdgeStatus "Unknown category '$u' ignored." -Level Warning
         }
-        $categories = @(Get-EdgeDataCategory -Name @($Category | Where-Object { $_ -in $knownCategories }))
+        # An empty selection (for example -Category BrowserSettings) means no profile categories, not all of them.
+        $categoryNames = @($Category | Where-Object { $_ -in $knownCategories })
+        $categories = @(if ($categoryNames.Count) { Get-EdgeDataCategory -Name $categoryNames })
 
         $machineId = Get-EdgeSyncMachineId
         $localDataPath = Get-EdgeSyncLocalDataPath
@@ -301,7 +303,8 @@ function Sync-EdgeProfiles {
 
                 $entries = [System.Collections.Generic.List[object]]::new()
                 $protectedEntries = [System.Collections.Generic.List[string]]::new()
-                foreach ($key in $keys) {
+                # No profile categories selected: only the browser settings of the channel are synced.
+                foreach ($key in $(if ($categories.Count) { $keys } else { @() })) {
                     $local = $localProfiles | Where-Object { $_.Key -eq $key } | Select-Object -First 1
                     $stored = $storeProfiles | Where-Object { $_.Key -eq $key } | Select-Object -First 1
                     $displayName = if ($local) { $local.Name } elseif ($stored) { $stored.Name } else { $key }

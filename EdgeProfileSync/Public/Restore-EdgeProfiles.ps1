@@ -242,15 +242,29 @@ function Restore-EdgeProfiles {
         # categories to restore
         $inBackup = @($manifest['Categories'])
         $profileCategories = @($Category | Where-Object { $_ -ne 'BrowserSettings' })
-        $wanted = if (-not $Category -or $Category -contains 'All') { @(Get-EdgeDataCategory | Where-Object Name -in $inBackup) }
-        elseif (-not $profileCategories) { @() }
-        else { @(Resolve-EdgeBackupCategory -Category $profileCategories | Where-Object Name -in $inBackup) }
+        # -Category BrowserSettings alone: no profile data, no profile changes at all.
+        $browserOnly = $Category -and $Category -notcontains 'All' -and -not $profileCategories
+        $wanted = @(if (-not $Category -or $Category -contains 'All') { Get-EdgeDataCategory | Where-Object Name -in $inBackup }
+            elseif (-not $browserOnly) { Resolve-EdgeBackupCategory -Category $profileCategories | Where-Object Name -in $inBackup })
         # Browser-wide profile preferences (Local State): restored unless -SkipBrowserSettings or a -Category
         # list without 'BrowserSettings' / 'All'.
         $browserFile = $manifest['BrowserSettings'] ? (Join-Path $staging ([string]$manifest['BrowserSettings'])) : $null
         $wantBrowser = -not $SkipBrowserSettings -and -not $manifest['Full'] -and $browserFile -and (Test-Path -LiteralPath $browserFile -PathType Leaf) -and
             (-not $Category -or $Category -contains 'All' -or $Category -contains 'BrowserSettings')
         $restoreNames = @(@($wanted | ForEach-Object { $_.Name }) + @(if ($wantBrowser) { 'BrowserSettings' }))
+        # A -Category list of which no profile category is in the backup (for example only BrowserSettings):
+        # no profile is created, replaced or moved aside.
+        $noProfileData = [bool]($Category -and $Category -notcontains 'All' -and -not $wanted.Count)
+        if ($noProfileData) {
+            if (-not $wantBrowser) {
+                Write-Warning "Nothing to restore: none of the requested categories ($($Category -join ', ')) are in the backup '$zipPath'$($SkipBrowserSettings ? ' (browser settings skipped with -SkipBrowserSettings)' : '')."
+                return
+            }
+            if ($ExistingDataAction -ne 'Merge') {
+                Write-Warning "-ExistingDataAction $ExistingDataAction is ignored: only the browser settings in Local State are restored, profiles are left as they are."
+                $ExistingDataAction = 'Merge'
+            }
+        }
 
         $backupProfiles = @(Select-EdgeProfileByFilter -InputObject @($manifest['Profiles']) -Filter $ProfileName)
         $protectedInBackup = @()
@@ -337,7 +351,7 @@ function Restore-EdgeProfiles {
                 & $addResult $ch '*' '*' 'Full' 'Restored' $null
             }
         }
-        elseif (@($wanted).Count -or -not $wantBrowser) {
+        elseif (-not $noProfileData) {
             if ($fresh -and $PSCmdlet.ShouldProcess($userData, 'Create User Data with the backup profiles')) {
                 Write-EdgeNote "Creating a fresh User Data folder with $($backupProfiles.Count) profile(s)..." -Level Info
                 Initialize-EdgeRestoreLocalState -UserDataPath $userData -Profile $backupProfiles -SameMachine $sameMachine
