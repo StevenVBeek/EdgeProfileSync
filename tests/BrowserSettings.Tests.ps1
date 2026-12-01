@@ -220,6 +220,19 @@ Describe 'Browser settings in backup and restore' {
         }
     }
 
+    It 'creates no profiles when none of the requested profile categories are in the backup' {
+        $zip = (Backup-EdgeProfiles -UserDataRoot $script:BSrc -Destination (Join-Path $TestDrive 'bk-settings') -Category Settings -PassThru -WarningAction SilentlyContinue).Path
+        $target = Join-Path $TestDrive 'bnocat\User Data'
+        New-TestUserData -Root $target -Profiles ([ordered]@{ 'Default' = 'Main'; 'Profile 1' = 'Work' })
+        $r = @(Restore-EdgeProfiles -Path $zip -UserDataRoot $target -Category Bookmarks, BrowserSettings -ExistingDataAction Replace -PassThru -WarningAction SilentlyContinue)
+        ($r | Where-Object Category -eq 'BrowserSettings').Action | Should -Be 'Restored'
+        @(InModuleScope EdgeProfileSync -Parameters @{ R = $target } { param($R) Get-EdgeLocalProfile -UserDataRoot $R }).Count | Should -Be 2   # 'Shopping' not created, nothing moved
+        Test-Path -LiteralPath (Join-Path $target 'EdgeProfileSync-replaced') | Should -BeFalse
+        # Nothing at all requested that is in the backup: a warning, no changes.
+        $r = @(Restore-EdgeProfiles -Path $zip -UserDataRoot $target -Category Autofill -PassThru -WarningAction SilentlyContinue)
+        $r.Count | Should -Be 0
+    }
+
     It 'is skipped while Edge runs, and with -SkipBrowserSettings or a -Category list without it' {
         $target = Join-Path $TestDrive 'btarget3\User Data'
         New-TestUserData -Root $target -Profiles ([ordered]@{ 'Default' = 'Main'; 'Profile 1' = 'Work' })
