@@ -203,7 +203,9 @@ function Set-EdgeBrowserSettings {
     param(
         [Parameter(Mandatory)][object]$BrowserSettings,
         [string]$Channel = 'Stable',
-        [string]$UserDataRoot
+        [string]$UserDataRoot,
+        # Only compute what would change (Applied / Unchanged / Skipped); never writes and prints nothing.
+        [switch]$Preview
     )
     $info = Get-EdgeChannelInfo -Channel $Channel -UserDataRoot $UserDataRoot
     $userData = $info.UserDataPath
@@ -250,7 +252,7 @@ function Set-EdgeBrowserSettings {
     }
 
     $changed = $false
-    if ($applied.Count -and $PSCmdlet.ShouldProcess($localStatePath, "Apply browser settings ($($applied -join ', '))")) {
+    if ($applied.Count -and -not $Preview -and $PSCmdlet.ShouldProcess($localStatePath, "Apply browser settings ($($applied -join ', '))")) {
         if (Test-Path -LiteralPath $localStatePath -PathType Leaf) {
             Copy-Item -LiteralPath $localStatePath -Destination (Join-Path $userData 'Local State.edgeprofilesync.bak') -Force
         }
@@ -336,10 +338,24 @@ function Invoke-EdgeSyncBrowserSettings {
     $decision = Get-EdgeSyncDecision -Local $effectiveL -Remote $R -Base $B -LocalTimeUtc $localTime -RemoteTimeUtc $remoteTime -PreferRemoteWithoutBase
     $target = "$ch/BrowserSettings"
 
+    # A previous pull left settings out because their profile did not exist here (Pending). When the local
+    # copy is still what that pull wrote and some of those settings resolve now, apply the store copy again.
+    $pending = [bool](Get-EdgeSyncValue $stateItem 'Pending' $false)
+    $retry = $false
+    if ($decision -eq 'InSync' -and $pending -and $R -and $R -eq $B -and $L -eq $LF) {
+        $preview = Set-EdgeBrowserSettings -BrowserSettings $remote -Channel $ch -UserDataRoot $UserDataRoot -Preview
+        if ($preview.Applied.Count) { $decision = 'Pull'; $retry = $true }
+    }
+    $setState = {
+        param([string]$Fingerprint, [string]$LocalFingerprint, [bool]$IsPending)
+        Set-EdgeSyncStateItem -State $ctx.State -ItemKey $stateKey -Fingerprint $Fingerprint -LocalFingerprint $LocalFingerprint
+        if ($IsPending) { $ctx.State.Items[$stateKey]['Pending'] = $true }
+    }
+
     switch ($decision) {
         'None' { return & $newResult 'Skipped' 'No data locally or in the store.' }
         'InSync' {
-            if (-not $ctx.WhatIf) { Set-EdgeSyncStateItem -State $ctx.State -ItemKey $stateKey -Fingerprint ($R ? $R : $L) -LocalFingerprint $L }
+            if (-not $ctx.WhatIf) { & $setState ($R ? $R : $L) $L ($pending -and $L -eq $LF) }
             return & $newResult 'InSync' 'Local copy and store copy are the same.'
         }
         { $_ -in 'Push', 'Conflict-Push' } {
@@ -360,6 +376,7 @@ function Invoke-EdgeSyncBrowserSettings {
         }
         { $_ -in 'Pull', 'Conflict-Pull' } {
             $reason = if ($decision -eq 'Conflict-Pull') { "Changed on both sides; store copy ($remoteTime, $remoteMachine) is newer. Previous Local State kept as 'Local State.edgeprofilesync.bak'." }
+            elseif ($retry) { 'Settings left out earlier because their profile was missing can be applied now.' }
             elseif ($L) { "Store copy changed on $remoteMachine." } else { "Only the store copy exists ($remoteMachine)." }
             $reason += ' ' + (Get-EdgeBrowserSettingsSummary -BrowserSettings $remote)
             if ($ctx.Mode -eq 'PushOnly') { return & $newResult 'Skipped' "Mode PushOnly: $reason" }
@@ -368,7 +385,7 @@ function Invoke-EdgeSyncBrowserSettings {
             $applied = Set-EdgeBrowserSettings -BrowserSettings $remote -Channel $ch -UserDataRoot $UserDataRoot -Confirm:$false
             if ($applied.Skipped.Count) { $reason += ' Not applied: ' + ($applied.Skipped -join '; ') + '.' }
             $newL = [string](Get-EdgeBrowserSettingsFingerprint -BrowserSettings (Get-EdgeBrowserSettings -Channel $ch -UserDataRoot $UserDataRoot))
-            Set-EdgeSyncStateItem -State $ctx.State -ItemKey $stateKey -Fingerprint $R -LocalFingerprint $newL
+            & $setState $R $newL ($applied.Skipped.Count -gt 0)
             return & $newResult $decision $reason
         }
         default { throw "Unexpected sync decision '$decision'." }
